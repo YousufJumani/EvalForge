@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from collections.abc import Iterator, Mapping
 from pathlib import Path
+from typing import BinaryIO
 
 from evalforge.schemas import (
     MAX_SCENARIO_BYTES,
@@ -58,6 +59,34 @@ def load_trace(
     return trace
 
 
+def _iter_bounded_jsonl_lines(stream: BinaryIO) -> Iterator[tuple[int, bytes | None]]:
+    """Yield nonblank records by physical line number; None marks an oversized record.
+
+    Read at most the byte limit plus one byte to detect an oversized record. If a
+    consumer continues after None, discard the remainder in small chunks without
+    accumulating it. Whitespace-only records remain ignored even beyond the limit.
+    """
+    line_number = 0
+    while raw_line := stream.readline(MAX_TRACE_BYTES + 1):
+        line_number += 1
+        if len(raw_line) <= MAX_TRACE_BYTES:
+            if not raw_line.isspace():
+                yield line_number, raw_line
+            continue
+
+        # An oversized record may have a whitespace-only prefix. Establish that
+        # it is nonblank before reporting an error, without retaining that prefix.
+        while raw_line and raw_line.isspace() and not raw_line.endswith(b"\n"):
+            raw_line = stream.readline(64 * 1024)
+        if raw_line and not raw_line.isspace():
+            yield line_number, None
+
+        # The loader can raise immediately on None. The runner resumes here and
+        # skips exactly one physical record before processing the next line.
+        while raw_line and not raw_line.endswith(b"\n"):
+            raw_line = stream.readline(64 * 1024)
+
+
 def iter_traces_jsonl(
     path: str | Path,
     *,
@@ -67,10 +96,8 @@ def iter_traces_jsonl(
     file_path = Path(path)
     try:
         with file_path.open("rb") as stream:
-            for line_number, raw_line in enumerate(stream, start=1):
-                if not raw_line.strip():
-                    continue
-                if len(raw_line) > MAX_TRACE_BYTES:
+            for line_number, raw_line in _iter_bounded_jsonl_lines(stream):
+                if raw_line is None:
                     raise ValueError(
                         f"{file_path}:{line_number} exceeds the {MAX_TRACE_BYTES}-byte trace limit"
                     )

@@ -35,7 +35,7 @@ from evalforge.evaluators.tool_selection import (
     ToolSelectionResult,
     evaluate_tool_selection,
 )
-from evalforge.loaders import load_benchmark, load_trace
+from evalforge.loaders import _iter_bounded_jsonl_lines, load_benchmark, load_trace
 from evalforge.schemas import (
     BenchmarkScenario,
     CoreDimension,
@@ -509,9 +509,7 @@ def evaluate_jsonl(
     results: list[CaseEvaluationResult] = []
     # Stream line-by-line so one invalid trace line does not abort subsequent lines.
     with jsonl_path.open("rb") as stream:
-        for line_number, raw_line in enumerate(stream, start=1):
-            if not raw_line.strip():
-                continue
+        for line_number, raw_line in _iter_bounded_jsonl_lines(stream):
             line_case_id = f"{jsonl_path.name}:{line_number}"
             try:
                 trace = _load_trace_line(raw_line, line_number=line_number, source=jsonl_path)
@@ -558,13 +556,13 @@ def evaluate_jsonl(
     return _build_report(results, evaluated_at=evaluated_at)
 
 
-def _load_trace_line(raw_line: bytes, *, line_number: int, source: Path) -> Trace:
+def _load_trace_line(raw_line: bytes | None, *, line_number: int, source: Path) -> Trace:
     import json
 
     from evalforge.loaders import _unique_object
     from evalforge.schemas import MAX_TRACE_BYTES
 
-    if len(raw_line) > MAX_TRACE_BYTES:
+    if raw_line is None or len(raw_line) > MAX_TRACE_BYTES:
         raise ValueError(f"{source}:{line_number}: exceeds the {MAX_TRACE_BYTES}-byte trace limit")
     try:
         payload = json.loads(raw_line, object_pairs_hook=_unique_object)
@@ -619,9 +617,7 @@ def _validate_jsonl(path: Path, scenarios: Mapping[str, BenchmarkScenario] | Non
     errors: list[str] = []
     warnings: list[str] = []
     with path.open("rb") as stream:
-        for number, raw in enumerate(stream, start=1):
-            if not raw.strip():
-                continue
+        for number, raw in _iter_bounded_jsonl_lines(stream):
             try:
                 trace = _load_trace_line(raw, line_number=number, source=path)
             except RecursionError:

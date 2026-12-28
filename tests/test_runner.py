@@ -234,3 +234,27 @@ def test_jsonl_validation_collects_errors_without_changing_the_iterator(tmp_path
     with pytest.raises(ValueError, match="byte trace limit") as error:
         next(iter_traces_jsonl(path))
     assert f"{path}:2:" not in str(error.value)
+
+
+def test_evaluate_jsonl_skips_oversized_record_with_late_nonblank_and_eof(tmp_path: Path) -> None:
+    scenario = _scenario()
+    scenarios = {scenario.scenario_id: scenario}
+    valid = json.dumps(json.loads(TRACE_PATH.read_bytes())).encode()
+    path = tmp_path / "oversized.jsonl"
+    # The first bounded chunk is entirely whitespace. A later non-whitespace byte
+    # must still make this oversized line a validation error, not a skipped blank.
+    with path.open("wb") as stream:
+        stream.write(b"\n")
+        stream.write(b" " * (MAX_TRACE_BYTES + 2) + b"x\r\n")
+        stream.write(valid + b"\r\n")
+        stream.write(b"x" * (MAX_TRACE_BYTES + 1))  # Oversized line ending at EOF.
+
+    report = evaluate_jsonl(scenarios, path)
+    assert [case.status for case in report.cases] == [
+        "validation_error",
+        "evaluated",
+        "validation_error",
+    ]
+    assert [case.trace_path for case in report.cases] == [f"{path}:2", f"{path}:3", f"{path}:4"]
+    for case in (report.cases[0], report.cases[2]):
+        assert f"{MAX_TRACE_BYTES}-byte trace limit" in case.validation_errors[0]
